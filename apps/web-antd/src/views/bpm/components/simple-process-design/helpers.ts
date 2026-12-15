@@ -38,6 +38,7 @@ import {
   FieldPermissionType,
   NODE_DEFAULT_NAME,
   RejectHandlerType,
+  ReturnApproveMode,
 } from './consts';
 
 export function useWatchNode(props: {
@@ -306,6 +307,7 @@ export type UserTaskFormType = {
   postIds?: number[]; // 岗位
   reasonRequire: boolean;
   rejectHandlerType?: RejectHandlerType;
+  returnApproveMode?: ReturnApproveMode;
   returnNodeId?: string;
   roleIds?: number[]; // 角色
   signEnable: boolean;
@@ -331,6 +333,7 @@ export type UserTaskFormType = {
   timeDuration?: number;
   timeoutHandlerEnable?: boolean;
   timeoutHandlerType?: number;
+  timeoutJumpNodeId?: string; // 超时自动跳转的目标节点
   userGroups?: number[]; // 用户组
   userIds?: number[]; // 用户
 };
@@ -376,6 +379,7 @@ export function useNodeForm(nodeType: BpmNodeTypeEnum) {
       approveMethod: ApproveMethodType.SEQUENTIAL_APPROVE,
       approveRatio: 100,
       rejectHandlerType: RejectHandlerType.FINISH_PROCESS,
+      returnApproveMode: ReturnApproveMode.RESTART,
       assignStartUserHandlerType: AssignStartUserHandlerType.START_USER_AUDIT,
       returnNodeId: '',
       timeoutHandlerEnable: false,
