@@ -1,3 +1,4 @@
+<!-- Excel 报表查看器，也供匿名分享页复用 -->
 <script lang="ts" setup>
 import type { PropType } from 'vue';
 
@@ -30,10 +31,10 @@ import {
   isShareAccessRejected,
 } from '@vben/plugins/ajreport';
 import {
+  canExportXlsxInBrowser,
   DOCX_MIME_TYPE,
   exportXlsxInBrowser,
   getPagingFallbackReason,
-  getUniverIoCapabilities,
   getViewConfig,
   loadUniverSheetsIo,
   paginateSnapshot,
@@ -43,7 +44,7 @@ import {
   AjUniverSheet as UniverSheet,
   XLSX_IO_MODE,
 } from '@vben/plugins/ajreport/runtime';
-import { downloadFileFromBlobPart } from '@vben/utils';
+import { download } from '@vben/utils';
 
 import {
   Button,
@@ -51,6 +52,7 @@ import {
   Menu,
   MenuItem,
   message,
+  notification,
   Pagination,
   Result,
   Switch,
@@ -63,7 +65,7 @@ import {
 } from '#/api/report/ajreport/document';
 import { shareAccessApi } from '#/api/report/ajreport/share/access';
 
-import QueryParamField from '../components/query-param-field.vue';
+import QueryParamField from './modules/query-param-field.vue';
 
 /**
  * Excel 报表查看器（移植自 AJ-Report excelreport/viewer），也供匿名分享页复用：
@@ -96,16 +98,13 @@ const props = defineProps({
   },
 });
 
-/** 浏览器处理导出 xlsx 的文件类型 */
 const XLSX_MIME_TYPE =
-  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'; // 浏览器处理导出 xlsx 的文件类型
 
-/** 分页条的每页行数选项：从小到大排列（AJ_EXCEL_PAGE_SIZES 的第一个是默认值，不是最小值） */
 const PAGE_SIZE_TEXT_OPTIONS = AJ_EXCEL_PAGE_SIZES.toSorted(
   (a, b) => a - b,
-).map(String);
-/** 展示分页的默认每页行数 */
-const DEFAULT_PAGE_SIZE = AJ_EXCEL_PAGE_SIZES[0] ?? 50;
+).map(String); // 分页条的每页行数选项，从小到大；源数组首项是默认值
+const DEFAULT_PAGE_SIZE = AJ_EXCEL_PAGE_SIZES[0] ?? 50; // 展示分页的默认每页行数
 
 /** 查询表单的一组：数据集编码及其参数；config 是设计器「查看设置」里该参数的显示设置 */
 interface ParamGroup {
@@ -115,7 +114,7 @@ interface ParamGroup {
 
 type SetParam = Record<string, null | Record<string, any>>;
 
-/** 预览、读模板返回的内容：管理端（DocumentDesign）与匿名（AjShareDocumentVO）都满足 */
+/** 预览、读模板返回的内容：管理端（DocumentDesign）与匿名（AjShareDocumentRespVO）都满足 */
 interface DocumentContent {
   content?: string;
   reportType?: string;
@@ -130,7 +129,7 @@ const paramGroups = ref<ParamGroup[]>([]); // 查询表单
 const collapsed = ref(false); // 查询条件默认展开
 const querying = ref(false); // 打开页面的首次加载（读模板、首次预览）、查询、重置进行中：期间不再发起查询、重置
 const exporting = ref(false);
-const xlsxExportCapable = ref(false); // 资源包开放浏览器 xlsx 导出（见 getUniverIoCapabilities）
+const xlsxExportCapable = ref(false); // 资源包开放浏览器 xlsx 导出（见 canExportXlsxInBrowser）
 // 展示分页的状态：available 为查看设置开启了分页且有可分页的工作表；on 为查看者没有临时关掉分页；
 // fallback 为分页的工作表不能分页的原因（生效的筛选、不能按页映射的条件格式），非空时回退到完整工作表并提示
 const paging = reactive({
@@ -147,8 +146,7 @@ let currentSnapshot: null | Record<string, any> = null;
 let currentViewConfig: AjExcelViewConfig | undefined;
 // 上面这份快照所属的报表（见 viewIdentity）；换报表时清空，与当前不一致时重建只销毁旧表格，不再显示、翻页
 let currentIdentity = '';
-// 查看者在分页条改过每页行数后，重新查询时沿用，不再回到查看设置里的行数
-let pageSizeChosen = false;
+let pageSizeChosen = false; // 查看者在分页条改过每页行数后，重新查询时沿用，不再回到查看设置里的行数
 // 表格重建串行执行：正在重建时又翻页，等这次完成后只按最新的页码再建一次；结果为最后一次重建是否成功
 let rendering: null | Promise<boolean> = null;
 let renderAgain = false;
@@ -157,8 +155,7 @@ const sheetReady = ref(false);
 // 打开页面时的查询参数（JSON 字符串），「重置」回到它：URL 初值合并后的模板参数，或首次预览实际使用的参数；
 // 首次加载完成前为 null
 let initialSetParamText: null | string = null;
-// 查询表单最近一次使用的查看设置：重置时按它重新渲染表单
-let formViewConfig: AjExcelViewConfig | undefined;
+let formViewConfig: AjExcelViewConfig | undefined; // 查询表单最近一次使用的查看设置：重置时按它重新渲染表单
 // 查询表单对应的查询参数 { 数据集编码: { 参数名: 值 } }：预览成功时取服务端返回的，读模板时取模板保存的（或合并 URL 初值）；
 // 保存的分组可能是 null
 let setParamObject: SetParam = {};
@@ -175,20 +172,17 @@ let reloadPending = false;
 let viewAbort = new AbortController();
 // 点击“查询”时提交的查询参数（JSON 字符串），首次预览为空，由后端按保存的默认值取数
 let setParamText = '';
-// 打印用的隐藏 iframe 及其 PDF 地址：下次打印或离开页面时移除、释放
-let printFrame: HTMLIFrameElement | null = null;
+let printFrame: HTMLIFrameElement | null = null; // 打印用的隐藏 iframe 及其 PDF 地址：下次打印或离开页面时移除、释放
 let printUrl = '';
-// 页面已离开：打印请求返回后不再创建 iframe 与 PDF 地址
-let unmounted = false;
+let unmounted = false; // 页面已离开：打印请求返回后不再创建 iframe 与 PDF 地址
 
 const currentReportCode = computed(
   () =>
     props.reportCode || (route.query.reportCode as string | undefined) || '',
 );
-// 分享场景由令牌决定报表，没有 reportCode，也要显示导出按钮
 const canExport = computed(
   () => !!props.shareToken || !!currentReportCode.value,
-);
+); // 分享场景由令牌决定报表，没有 reportCode，也要显示导出按钮
 // 当前查看的报表：管理端为报表编码；匿名分享的报表由分享页按分享编码决定，同一查看器内不变，
 // 访问令牌续期（换新令牌）不算换报表，不清导出依据
 const viewIdentity = computed(() =>
@@ -209,15 +203,13 @@ const hasViewPermission = computed(
       AJ_PERMISSION.DOCUMENT.design,
     ]),
 );
-// 有查询参数时才显示查询条件区及其开关
 const hasParams = computed(() =>
   paramGroups.value.some((group) => group.children.length > 0),
-);
-// 不止一个数据集有参数时，在每组前标出数据集编码，区分同名参数
+); // 有查询参数时才显示查询条件区及其开关
 const showGroupName = computed(
   () =>
     paramGroups.value.filter((group) => group.children.length > 0).length > 1,
-);
+); // 不止一个数据集有参数时，在每组前标出数据集编码，区分同名参数
 
 /**
  * 管理端接口的错误已由全局拦截器提示；匿名接口与本地错误需要页面自己提示。
@@ -428,7 +420,11 @@ function renderForm(
     name,
     children: Object.entries(params ?? {}).map(([paramName, value]) => {
       const config = viewConfig?.params?.[name]?.[paramName];
-      return { name: paramName, value: toFormValue(value, config), config };
+      return {
+        name: paramName,
+        value: toFormValue(value, config),
+        config,
+      };
     }),
   }));
 }
@@ -691,28 +687,41 @@ async function fetchExportFile(exportType: string): Promise<Blob> {
 
 /**
  * 浏览器处理导出 xlsx：只把屏幕上这一版预览的完整快照（后台或匿名预览接口按同一权限取好数，不是分页、收起空白后的显示用快照）编码成 xlsx，
- * 不重新取数、不请求服务端。加载编解码期间离开页面时不下载（返回 null）；重新查询、换了报表时不导出，避免与屏幕上的表格不一致
+ * 不重新取数、不请求服务端。加载编解码、编码期间离开页面时不下载（返回 null）；重新查询、换了报表时不导出，避免与屏幕上的表格不一致。
+ * warnings 是编码器报告的没有保留或已降级的内容，文件照常下载
  */
-async function encodeBrowserXlsx(): Promise<Blob | null> {
+async function encodeBrowserXlsx(): Promise<null | {
+  blob: Blob;
+  warnings: string[];
+}> {
   const snapshot = currentSnapshot;
   const identity = output.value?.identity;
   if (!outputReady.value || !snapshot) {
     throw new Error('还没有预览结果，请先查询');
   }
-  const io = await loadUniverSheetsIo('sheets');
+  const assertCurrent = () => {
+    if (
+      !outputReady.value ||
+      currentSnapshot !== snapshot ||
+      output.value?.identity !== identity
+    ) {
+      throw new Error('预览已经更新，请重新导出');
+    }
+  };
+  const io = await loadUniverSheetsIo('sheets', 'encodeXlsxWithReport');
   if (unmounted) {
     return null;
   }
-  if (
-    !outputReady.value ||
-    currentSnapshot !== snapshot ||
-    output.value?.identity !== identity
-  ) {
-    throw new Error('预览已经更新，请重新导出');
+  assertCurrent();
+  const { bytes, warnings } = await exportXlsxInBrowser(snapshot, io);
+  if (unmounted) {
+    return null;
   }
-  return new Blob([exportXlsxInBrowser(snapshot, io)], {
-    type: XLSX_MIME_TYPE,
-  });
+  assertCurrent();
+  return {
+    blob: new Blob([bytes], { type: XLSX_MIME_TYPE }),
+    warnings,
+  };
 }
 
 /**
@@ -739,16 +748,22 @@ async function handleExport(
   }
   const fileName =
     (currentReportCode.value || props.fileName || 'report') + ext;
+  // 上一次导出、打印还没结束时不重复发起
+  if (exporting.value) {
+    return;
+  }
   exporting.value = true;
   try {
-    const blob = browser
+    const result = browser
       ? await encodeBrowserXlsx()
-      : await fetchExportFile(exportType);
-    if (blob) {
-      downloadFileFromBlobPart({
-        fileName,
-        source: new Blob([blob], { type: mimeType }),
-      });
+      : { blob: await fetchExportFile(exportType), warnings: [] as string[] };
+    if (result) {
+      download.file(result.blob, fileName, mimeType);
+      if (result.warnings.length > 0) {
+        notification.warning({
+          message: `文件已导出，但以下内容可能没有保留：${result.warnings.join('；')}`,
+        });
+      }
     }
   } catch (error: any) {
     // 管理端接口错误宿主已提示；匿名接口与本地错误在这里提示
@@ -809,7 +824,10 @@ async function handlePrint() {
         frame.contentWindow!.focus();
         frame.contentWindow!.print();
       } catch {
-        window.open(url, '_blank');
+        // 未传 noopener，返回 null 即新窗口被浏览器拦截
+        if (!window.open(url, '_blank')) {
+          message.warning('浏览器阻止了新窗口，请允许弹出窗口后重试');
+        }
       }
     });
     frame.src = printUrl;
@@ -850,6 +868,14 @@ async function createSheet(
       mode: 'view',
       hideHeaders: !!viewConfig?.hideHeaders,
     });
+    if (unmounted) {
+      return false;
+    }
+    // 表格挂载成功后再查浏览器 xlsx 导出能力：复用表格已加载的 sheets 入口，资源包首次加载失败、之后恢复时随之刷新
+    const capable = await canExportXlsxInBrowser();
+    if (!unmounted) {
+      xlsxExportCapable.value = capable;
+    }
     return !unmounted;
   } catch (error) {
     // 加载失败（如资源包下载失败）时 UniverSheet 已在组件内给出提示；屏幕上没有表格，导出、打印不可用（见 sheetReady）
@@ -887,18 +913,14 @@ watch(viewIdentity, () => {
   }
 });
 
+/** 初始化 */
 onMounted(() => {
   if (hasViewPermission.value) {
     void loadInitial();
-    // 查资源包是否开放浏览器 xlsx 导出（与首次预览并行；清单每个页面只读一次，不请求后台）
-    void getUniverIoCapabilities('sheets').then((capabilities) => {
-      if (!unmounted) {
-        xlsxExportCapable.value = !!capabilities.xlsxExport;
-      }
-    });
   }
 });
 
+/** 卸载 */
 onBeforeUnmount(() => {
   unmounted = true;
   viewAbort.abort();

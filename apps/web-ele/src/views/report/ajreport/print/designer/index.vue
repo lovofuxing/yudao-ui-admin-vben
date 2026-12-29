@@ -1,3 +1,4 @@
+<!-- 打印模板设计器 -->
 <script lang="ts" setup>
 import type {
   DesignElementType,
@@ -5,13 +6,17 @@ import type {
   PrintSampleData,
 } from '@vben/plugins/ajreport/runtime';
 
-import type { ReportAjDataSetApi } from '#/api/report/ajreport/dataset';
-import type { ReportAjPrintApi } from '#/api/report/ajreport/print';
+import type {
+  AjDataSetCodeRespVO,
+  AjDataSetRespVO,
+} from '#/api/report/ajreport/data-set';
+import type { AjPrintRespVO } from '#/api/report/ajreport/print';
 
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
-import { useRoute, useRouter } from 'vue-router';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router';
 
 import { useAccess } from '@vben/access';
+import { confirm } from '@vben/common-ui';
 import { IconifyIcon } from '@vben/icons';
 import {
   AJ_PERMISSION,
@@ -30,6 +35,7 @@ import {
   PRINT_DATA_SET_ROWS_FIELD,
   PrintDesigner,
 } from '@vben/plugins/ajreport/runtime';
+import { openWindow, parseId } from '@vben/utils';
 
 import {
   ElAlert,
@@ -56,7 +62,7 @@ import {
   getDataSetByCode,
   getSimpleDataSetList,
   testDataSet,
-} from '#/api/report/ajreport/dataset';
+} from '#/api/report/ajreport/data-set';
 import {
   designPrint,
   getPrint,
@@ -64,7 +70,7 @@ import {
   getPrintDataSet,
 } from '#/api/report/ajreport/print';
 
-import PropertyPanel from './property-panel.vue';
+import PropertyPanel from './modules/property-panel.vue';
 
 /**
  * 打印模板设计器（隐藏路由 /report/aj/print/designer?id=）：Ant Design Vue 外壳与属性面板，HiPrint 画布在宿主 iframe 里。
@@ -94,7 +100,7 @@ const ZOOM_OPTIONS = ZOOMS.map((item) => ({
   value: item,
 }));
 
-const template = ref<ReportAjPrintApi.Print>();
+const template = ref<AjPrintRespVO>();
 const version = ref(0);
 const loading = ref(false);
 const ready = ref(false);
@@ -109,6 +115,8 @@ const zoom = ref(1);
 const canvasRef = ref<HTMLElement>();
 const fileRef = ref<HTMLInputElement>();
 let designer: null | PrintDesigner = null;
+// 当前模板的请求（读取、画布加载、保存）：换模板或离开页面时作废，之前的请求返回后丢弃（不中止底层请求）
+let loadAbort = new AbortController();
 
 /** 管理端接口的错误已由全局拦截器提示；本地错误（含运行时、内容校验）需要页面自己提示 */
 function shouldNotify(error: unknown) {
@@ -131,8 +139,7 @@ interface FieldGroup {
   key: string;
   label: string;
 }
-/** 样例数据：只在本页内存，用来列出可绑定字段；不保存、不发后端 */
-const sample = ref<PrintSampleData>({});
+const sample = ref<PrintSampleData>({}); // 样例数据：只在本页内存，用来列出可绑定字段；不保存、不发后端
 const sampleFields = computed(() => collectPrintSampleFields(sample.value));
 const sampleDialogVisible = ref(false);
 const sampleDraft = ref('{}');
@@ -157,13 +164,9 @@ function applySample() {
 
 // ========== 数据集 ==========
 
-type DataSetMeta =
-  | ReportAjDataSetApi.DataSetByCode
-  | ReportAjPrintApi.PrintDataSet;
-
-const dataSetOptions = ref<ReportAjDataSetApi.DataSetSimple[]>([]); // 可选的数据集（仅开启的）
+const dataSetOptions = ref<AjDataSetRespVO[]>([]); // 可选的数据集（仅开启的）
 const setCode = ref(''); // 当前选择的数据集编码，空为不关联
-const dataSetMeta = ref<DataSetMeta | null>(null); // 字段、查询参数
+const dataSetMeta = ref<AjDataSetCodeRespVO | null>(null); // 字段、查询参数
 const dataSetLoading = ref(false);
 const tryVisible = ref(false);
 const tryLoading = ref(false);
@@ -171,20 +174,18 @@ const tryParams = ref<
   { description?: string; name: string; required?: boolean; value: string }[]
 >([]);
 const tryRows = ref<null | Record<string, any>[]>(null); // 试查结果；null 为还没试查
-// 当前数据集的请求（字段与参数、试查）：切换数据集时中止，上一次还没返回的请求返回后丢弃
+// 当前数据集的请求（字段与参数、试查）：切换数据集时作废，上一次还没返回的请求返回后丢弃（不中止底层请求）
 let dataSetAbort = new AbortController();
 
-/** 已保存、但不在可选列表里的关联（停用或不可选）：不重新选择就保留，保存时原样带回 */
 const unavailableSetCode = computed(() => {
   const saved = template.value?.setCode;
   return saved && !dataSetOptions.value.some((item) => item.code === saved)
     ? saved
     : '';
-});
-/** 当前选择与库里保存的关联一致：试查走模板取数接口 */
+}); // 已保存、但不在可选列表里的关联（停用或不可选）：不重新选择就保留，保存时原样带回
 const isSavedDataSet = computed(
   () => !!setCode.value && setCode.value === template.value?.setCode,
-);
+); // 当前选择与库里保存的关联一致：试查走模板取数接口
 const dataSetTitle = computed(() =>
   dataSetMeta.value
     ? `${dataSetMeta.value.name}（${setCode.value}）`
@@ -214,7 +215,9 @@ async function loadDataSetMeta() {
   const signal = dataSetAbort.signal;
   dataSetMeta.value = null;
   tryRows.value = null;
-  // 清空选择时立即结束加载：上一次请求已中止，它的 finally 不会复位
+  // 上一个数据集的试查已作废，它的 finally 不会复位：这里放开试查
+  tryLoading.value = false;
+  // 清空选择时立即结束加载：上一次请求已作废，它的 finally 不会复位
   if (!setCode.value) {
     dataSetLoading.value = false;
     return;
@@ -224,18 +227,24 @@ async function loadDataSetMeta() {
     const result = isSavedDataSet.value
       ? await getPrintDataSet(template.value!.id!)
       : await getDataSetByCode(setCode.value);
-    if (!signal.aborted) dataSetMeta.value = result || null;
+    if (!signal.aborted) {
+      dataSetMeta.value = result || null;
+    }
   } catch {
     // 接口错误宿主已提示
   } finally {
-    if (!signal.aborted) dataSetLoading.value = false;
+    if (!signal.aborted) {
+      dataSetLoading.value = false;
+    }
   }
 }
 
 /** 数据集的显示名：可选列表里的为「名称（编码）」，不在列表里的为已停用或不可选 */
 function dataSetLabel(code: string) {
   const option = dataSetOptions.value.find((item) => item.code === code);
-  if (option) return `${option.name}（${code}）`;
+  if (option) {
+    return `${option.name}（${code}）`;
+  }
   return code === unavailableSetCode.value
     ? `${code}（已停用或不可选，保存时保留关联）`
     : code;
@@ -253,7 +262,9 @@ function openDataSetDialog() {
 /** 应用弹窗里的选择：有变化才标记未保存、重新加载字段，并展开数据集字段；画布里已绑定的字段保持不变 */
 function applyDataSet() {
   dataSetVisible.value = false;
-  if (dataSetDraft.value === setCode.value) return;
+  if (dataSetDraft.value === setCode.value) {
+    return;
+  }
   setCode.value = dataSetDraft.value || '';
   if (setCode.value && !fieldGroupsOpen.value.includes('dataSet')) {
     fieldGroupsOpen.value.push('dataSet');
@@ -273,14 +284,13 @@ function openTryDialog() {
   tryVisible.value = true;
 }
 
-/** 试查结果的列：前 20 行字段的并集 */
 const tryColumns = computed<string[]>(() => {
   const columns = new Set<string>();
   for (const row of (tryRows.value || []).slice(0, 20)) {
     Object.keys(row).forEach((key) => columns.add(key));
   }
   return [...columns];
-});
+}); // 试查结果的列：前 20 行字段的并集
 
 /** 试查结果的单元格：对象、数组转成 JSON 文本；字段名含「.」时按键取值，不按路径取值 */
 function tryCellText(row: Record<string, any>, column: string) {
@@ -292,10 +302,13 @@ function tryCellText(row: Record<string, any>, column: string) {
 
 /** 试查：已保存的关联按模板取数；未保存的新选择用数据集测试预览，沿用数据集的权限 */
 async function handleTry() {
-  if (!setCode.value || tryLoading.value) return;
+  if (!setCode.value || tryLoading.value) {
+    return;
+  }
   const values = Object.fromEntries(
     tryParams.value.map((param) => [param.name, param.value]),
   );
+  // 换模板、换数据集时作废：本次结果、提示与 finally 都不再影响之后的试查
   const signal = dataSetAbort.signal;
   tryLoading.value = true;
   try {
@@ -321,6 +334,9 @@ async function handleTry() {
         (item) => item.code === setCode.value,
       );
       const detail = option ? await getDataSet(option.id) : null;
+      if (signal.aborted) {
+        return;
+      }
       if (!detail) {
         ElMessage.warning('数据集不存在或不可选，请重新选择');
         return;
@@ -338,16 +354,22 @@ async function handleTry() {
       });
       rows = result?.list || [];
     }
-    if (!signal.aborted) tryRows.value = rows || [];
+    if (!signal.aborted) {
+      tryRows.value = rows || [];
+    }
   } catch (error) {
     // 接口错误宿主已提示
-    if (shouldNotify(error)) ElMessage.error(errorText(error, '试查失败'));
+    if (!signal.aborted && shouldNotify(error)) {
+      ElMessage.error(errorText(error, '试查失败'));
+    }
   } finally {
-    tryLoading.value = false;
+    // 已作废的试查不复位：换数据集、换模板时已同步放开
+    if (!signal.aborted) {
+      tryLoading.value = false;
+    }
   }
 }
 
-/** 字段分组：数据集在前；明细数组（表格）在前，其余字段按 a.b 路径 */
 const fieldGroups = computed<FieldGroup[]>(() => {
   const groups: FieldGroup[] = [];
   if (setCode.value) {
@@ -383,30 +405,30 @@ const fieldGroups = computed<FieldGroup[]>(() => {
     label: '样例数据',
   });
   return groups;
-});
+}); // 字段分组：数据集在前；明细数组（表格）在前，其余字段按 a.b 路径
 
-/** 属性面板的字段下拉：同一字段只列一次 */
 const fieldOptions = computed(() => {
   const seen = new Set<string>();
   return fieldGroups.value
     .flatMap((group) => group.fields)
     .filter((field) => !seen.has(field.value) && seen.add(field.value))
     .map((field) => ({ ...field, label: `${field.label} · ${field.value}` }));
-});
+}); // 属性面板的字段下拉：同一字段只列一次
 
 /** 明细表格的列：样例优先，其次数据集（两者都是无原型对象，按路径取不会命中原型属性） */
 function tableColumns(path: unknown): string[] | undefined {
-  if (typeof path !== 'string') return undefined;
+  if (typeof path !== 'string') {
+    return undefined;
+  }
   return sampleFields.value.tables[path] || dataSetFields.value.tables[path];
 }
 
-/** 表格列字段：选中表格绑定的明细数组的行内字段 */
 const columnFieldOptions = computed(() =>
   (tableColumns(selection.value?.options.field) || []).map((field) => ({
     label: field,
     value: field,
   })),
-);
+); // 表格列字段：选中表格绑定的明细数组的行内字段
 
 /** 字段转画布元素 */
 function fieldPayload(field: { label: string; value: string }) {
@@ -450,7 +472,9 @@ function handleFieldAdd(field: { label: string; value: string }) {
 
 /** 同步面板属性与撤销、重做状态 */
 function refreshState() {
-  if (!designer) return;
+  if (!designer) {
+    return;
+  }
   panelOptions.value = designer.getPanelOptions();
   history.value = designer.historyState();
 }
@@ -460,7 +484,9 @@ let editedWhileSaving = false;
 
 /** 标记未保存 */
 function markDirty() {
-  if (saving.value) editedWhileSaving = true;
+  if (saving.value) {
+    editedWhileSaving = true;
+  }
   dirty.value = true;
 }
 
@@ -470,14 +496,49 @@ function handleChange() {
   refreshState();
 }
 
+/** 换模板（未保存修改已在路由守卫确认）：作废旧模板的请求、回收旧画布，清掉旧模板的状态，回到刚打开时的状态 */
+function resetTemplate() {
+  loadAbort.abort();
+  dataSetAbort.abort();
+  dataSetAbort = new AbortController();
+  designer?.destroy();
+  designer = null;
+  template.value = undefined;
+  version.value = 0;
+  loading.value = false;
+  ready.value = false;
+  saving.value = false;
+  dirty.value = false;
+  editedWhileSaving = false;
+  errorMessage.value = '';
+  droppedKeys.value = [];
+  selection.value = null;
+  panelOptions.value = {};
+  history.value = { canRedo: false, canUndo: false };
+  zoom.value = 1;
+  sample.value = {};
+  sampleDialogVisible.value = false;
+  fieldGroupsOpen.value = ['dataSet', 'sample'];
+  setCode.value = '';
+  dataSetMeta.value = null;
+  dataSetLoading.value = false;
+  dataSetVisible.value = false;
+  tryVisible.value = false;
+  tryLoading.value = false;
+  tryRows.value = null;
+}
+
 /** 加载模板 */
 async function loadTemplate() {
+  loadAbort.abort();
+  loadAbort = new AbortController();
+  const signal = loadAbort.signal;
   // 校验设计权限：没有权限不取详情、不加载画布
   if (!hasAccessByCodes([DESIGN_PERMISSION])) {
     errorMessage.value = '没有打印模板设计权限，不能打开设计器';
     return;
   }
-  const id = Number(route.query.id);
+  const id = parseId(route.query.id);
   if (!id) {
     errorMessage.value = '缺少模板编号';
     return;
@@ -486,6 +547,9 @@ async function loadTemplate() {
   loading.value = true;
   try {
     const result = await getPrint(id);
+    if (signal.aborted) {
+      return;
+    }
     if (!result) {
       errorMessage.value = '打印模板不存在';
       return;
@@ -494,45 +558,77 @@ async function loadTemplate() {
     version.value = result.version ?? 0;
     // 数据集：先取可选列表，再加载已保存关联的字段与参数（不阻塞画布）
     setCode.value = result.setCode || '';
-    void loadDataSetOptions().then(loadDataSetMeta);
+    void loadDataSetOptions().then(() => {
+      if (!signal.aborted) {
+        return loadDataSetMeta();
+      }
+    });
     // 校验内容后再创建画布
     const content = validatePrintContent(JSON.parse(result.content || '{}'));
     const runtime = getConfiguredHiprintRuntime();
-    designer = new PrintDesigner(canvasRef.value!, runtime, {
+    const current = new PrintDesigner(canvasRef.value!, runtime, {
       onChange: handleChange,
       onSelect: (value) => {
         selection.value = value;
         refreshState();
       },
     });
-    await designer.mount(content);
-    droppedKeys.value = [...designer.droppedKeys];
+    designer = current;
+    await current.mount(content);
+    // 加载期间换了模板或离开页面：旧画布已回收
+    if (signal.aborted) {
+      return;
+    }
+    droppedKeys.value = [...current.droppedKeys];
     ready.value = true;
     refreshState();
   } catch (error) {
+    if (signal.aborted) {
+      return;
+    }
     errorMessage.value = errorText(error, '打印模板读取失败');
   } finally {
-    loading.value = false;
+    if (!signal.aborted) {
+      loading.value = false;
+    }
   }
 }
 
 /** 属性面板的修改转交画布 */
-const handleOption = (key: string, value: any) =>
-  designer?.setOption(key, value);
-const handleGeometry = (patch: {
+function handleOption(key: string, value: any) {
+  return designer?.setOption(key, value);
+}
+
+/** 修改元素位置和尺寸 */
+function handleGeometry(patch: {
   height?: number;
   left?: number;
   top?: number;
   width?: number;
-}) => designer?.setGeometry(patch);
-const handleColumns = (columns: any[][]) => designer?.setColumns(columns);
-const handlePanel = (patch: Record<string, any>) =>
-  designer?.setPanelOptions(patch);
-const handleDelete = () => designer?.deleteSelected();
+}) {
+  return designer?.setGeometry(patch);
+}
+
+/** 修改表格列 */
+function handleColumns(columns: any[][]) {
+  return designer?.setColumns(columns);
+}
+
+/** 修改面板属性 */
+function handlePanel(patch: Record<string, any>) {
+  return designer?.setPanelOptions(patch);
+}
+
+/** 删除选中的元素 */
+function handleDelete() {
+  return designer?.deleteSelected();
+}
 
 /** 添加元素 */
 function handleAdd(type: DesignElementType, options?: Record<string, any>) {
-  if (!ready.value) return;
+  if (!ready.value) {
+    return;
+  }
   designer?.addElement(type, options);
 }
 
@@ -545,19 +641,33 @@ function handleDragStart(
     'application/x-aj-print-element',
     JSON.stringify(payload),
   );
-  if (event.dataTransfer) event.dataTransfer.effectAllowed = 'copy';
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'copy';
+  }
 }
 
-/** 撤销、重做与缩放 */
-const handleUndo = () => designer?.undo();
-const handleRedo = () => designer?.redo();
-const handleZoom = (value: any) => designer?.zoom(Number(value));
+/** 撤销 */
+function handleUndo() {
+  return designer?.undo();
+}
+
+/** 重做 */
+function handleRedo() {
+  return designer?.redo();
+}
+
+/** 缩放画布 */
+function handleZoom(value: any) {
+  return designer?.zoom(Number(value));
+}
 
 // ========== 导入导出、保存 ==========
 
 /** 导出模板 */
 function handleExport() {
-  if (!designer || !template.value) return;
+  if (!designer || !template.value) {
+    return;
+  }
   try {
     downloadPrintFile(designer.getContent(), {
       code: template.value.code,
@@ -573,11 +683,18 @@ async function handleImport(event: Event) {
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];
   input.value = '';
-  if (!file || !designer) return;
+  const current = designer;
+  if (!file || !current) {
+    return;
+  }
   // 浏览器内解析与结构检查，只替换画布；点「保存」才入库
   try {
     const parsed = await parsePrintFile(file);
-    droppedKeys.value = designer.replace(parsed.content);
+    // 解析期间换了模板：不导入到新模板
+    if (designer !== current) {
+      return;
+    }
+    droppedKeys.value = current.replace(parsed.content);
     parsed.warnings.forEach((item) => ElMessage.warning(item));
     markDirty();
     selection.value = null;
@@ -591,7 +708,9 @@ async function handleImport(event: Event) {
 /** 保存模板 */
 async function handleSave() {
   // 保存中不再进入：按钮 loading 与 Ctrl+S 共用
-  if (saving.value || !ready.value || !designer || !template.value) return;
+  if (saving.value || !ready.value || !designer || !template.value) {
+    return;
+  }
   // 取开始保存时的画布快照
   let content;
   try {
@@ -601,19 +720,25 @@ async function handleSave() {
     return;
   }
   editedWhileSaving = false;
+  const signal = loadAbort.signal;
   saving.value = true;
   try {
     const current = template.value;
     // 数据集：空串解除关联
     const savingSetCode = setCode.value || '';
     // 只保存版式和数据集关联；名称、备注在列表的编辑弹窗里改，与这里共用版本号
-    version.value = await designPrint({
+    const savedVersion = await designPrint({
       content: JSON.stringify(content),
       id: current.id!,
       setCode: savingSetCode,
       version: version.value,
     });
-    // 记下已保存的关联，之后试查走模板取数（选项编码取自数据集列表，与服务端保存的写法一致）
+    // 保存期间换了模板：结果属于旧模板，不再更新页面
+    if (signal.aborted) {
+      return;
+    }
+    version.value = savedVersion;
+    // 记下已保存的关联，之后试查走模板取数（选项编码取自数据集列表）
     template.value = { ...current, setCode: savingSetCode || undefined };
     droppedKeys.value = [];
     // 保存期间没有新修改，才清除未保存标记
@@ -625,21 +750,29 @@ async function handleSave() {
     }
   } catch (error) {
     // 版本冲突等接口错误宿主已提示
-    if (shouldNotify(error)) ElMessage.error(errorText(error, '保存失败'));
+    if (!signal.aborted && shouldNotify(error)) {
+      ElMessage.error(errorText(error, '保存失败'));
+    }
   } finally {
-    saving.value = false;
+    if (!signal.aborted) {
+      saving.value = false;
+    }
   }
 }
 
 /** 预览已保存版本 */
 function openPreview() {
-  if (!template.value) return;
-  if (dirty.value) ElMessage.warning('预览的是已保存的版本，当前修改尚未保存');
+  if (!template.value) {
+    return;
+  }
+  if (dirty.value) {
+    ElMessage.warning('预览的是已保存的版本，当前修改尚未保存');
+  }
   const target = router.resolve({
     path: getReportPagePath(AJ_REPORT_TYPE.PRINT, 'viewer'),
     query: { id: template.value.id },
   });
-  window.open(target.href, '_blank');
+  openWindow(target.href);
 }
 
 /** 快捷键 Ctrl / Cmd + S 保存 */
@@ -652,10 +785,21 @@ function handleKeydown(event: KeyboardEvent) {
 
 /** 有未保存修改时，关闭或刷新页面前提示 */
 function handleBeforeUnload(event: BeforeUnloadEvent) {
-  if (!dirty.value) return;
+  if (!dirty.value) {
+    return;
+  }
   event.preventDefault();
   event.returnValue = '';
 }
+
+/** 同一标签页改 query.id（含浏览器前进、后退）时组件复用、不重新挂载：回收旧画布、清掉旧模板后按新编号重新加载 */
+watch(
+  () => route.query.id,
+  () => {
+    resetTemplate();
+    void loadTemplate();
+  },
+);
 
 /** 初始化 */
 onMounted(() => {
@@ -664,9 +808,26 @@ onMounted(() => {
   void loadTemplate();
 });
 
+/** 同一标签页换模板（改 query.id，含浏览器前进、后退）：有未保存修改时先确认，取消则不换模板、保留画布 */
+onBeforeRouteUpdate(async (to, from) => {
+  if (to.query.id === from.query.id || !dirty.value) {
+    return true;
+  }
+  try {
+    await confirm({
+      content: '当前模板有未保存的修改，切换后将丢失，确定切换吗？',
+    });
+  } catch {
+    return false;
+  }
+  return true;
+});
+
+/** 卸载 */
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', handleKeydown);
   window.removeEventListener('beforeunload', handleBeforeUnload);
+  loadAbort.abort();
   dataSetAbort.abort();
   designer?.destroy();
   designer = null;

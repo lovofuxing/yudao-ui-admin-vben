@@ -49,10 +49,6 @@
       "types": "./src/markmap/index.ts",
       "default": "./src/markmap/index.ts"
     },
-    "./tinyflow": {
-      "types": "./src/tinyflow/index.ts",
-      "default": "./src/tinyflow/index.ts"
-    },
     "./code-editor": {
       "types": "./src/code-editor/index.ts",
       "default": "./src/code-editor/index.ts"
@@ -61,6 +57,10 @@
       "types": "./src/ajreport/index.ts",
       "default": "./src/ajreport/index.ts"
     },
+    "./ajreport/components": {
+      "types": "./src/ajreport/components/index.ts",
+      "default": "./src/ajreport/components/index.ts"
+    },
     "./ajreport/runtime": {
       "types": "./src/ajreport/runtime/index.ts",
       "default": "./src/ajreport/runtime/index.ts"
@@ -68,11 +68,14 @@
     "./ajreport/dashboard": {
       "types": "./src/ajreport/runtime/dashboard/index.ts",
       "default": "./src/ajreport/runtime/dashboard/index.ts"
+    },
+    "./ajreport/dashboard/designer-shared": {
+      "types": "./src/ajreport/runtime/dashboard/designer-shared.ts",
+      "default": "./src/ajreport/runtime/dashboard/designer-shared.ts"
     }
   },
   "dependencies": {
     "@kjgl77/datav-vue3": "catalog:",
-    "@tinyflow-ai/vue": "catalog:",
     "@tiptap/core": "catalog:",
     "@tiptap/extension-highlight": "catalog:",
     "@tiptap/extension-image": "catalog:",
@@ -101,13 +104,13 @@
     "dayjs": "catalog:",
     "echarts": "catalog:",
     "echarts-wordcloud": "catalog:",
-    "element-plus": "catalog:",
     "jsbarcode": "catalog:",
     "markdown-it": "catalog:",
     "markmap-common": "catalog:",
     "markmap-lib": "catalog:",
     "markmap-toolbar": "catalog:",
     "markmap-view": "catalog:",
+    "monaco-editor": "catalog:",
     "mpegts.js": "catalog:",
     "qrcode": "catalog:",
     "video.js": "catalog:",

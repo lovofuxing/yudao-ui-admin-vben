@@ -22,9 +22,8 @@
 /** 通用资源包的包名（清单的 name）：只接受这个制品，版本与部署地址不限 */
 export const UNIVER_RUNTIME_PACKAGE = '@yudaocode/univer-runtime-bundle';
 
-/** 未配置资源地址时的提示 */
 export const UNIVER_BASE_URL_MISSING =
-  '未配置报表组件（Univer）的资源地址：请部署方把资源包放到静态服务器或 CDN，设置 VITE_AJREPORT_UNIVER_BASE_URL 后重新构建前端';
+  '未配置报表组件（Univer）的资源地址：请部署方把资源包放到静态服务器或 CDN，设置 VITE_AJREPORT_UNIVER_BASE_URL 后重新构建前端'; // 未配置资源地址时的提示
 
 /** 资源包的入口：sheets、docs、pdf 给 Excel、Word 的经典设计器与 Excel、Word、PDF 的只读查看；*-workbench 给设计器工作台 */
 export type UniverEntryName =
@@ -35,7 +34,6 @@ export type UniverEntryName =
   | 'sheets'
   | 'sheets-workbench';
 
-/** 前端按这些接口版本调用各入口；清单里入口的 api 不一致时拒绝加载，提示更换资源包 */
 export const UNIVER_RUNTIME_API: Record<UniverEntryName, number> = {
   sheets: 3,
   docs: 1,
@@ -43,7 +41,7 @@ export const UNIVER_RUNTIME_API: Record<UniverEntryName, number> = {
   'docs-workbench': 1,
   pdf: 1,
   'pdf-workbench': 1,
-};
+}; // 前端按这些接口版本调用各入口；清单里入口的 api 不一致时拒绝加载，提示更换资源包
 
 /** 入口的显示名，用于提示 */
 const ENTRY_LABELS: Record<UniverEntryName, string> = {
@@ -119,17 +117,15 @@ export interface UniverMountOptions {
   placeholderSyntax?: 'dollar' | 'hash';
   /** 没设 expand 的普通占位符默认的扩展方向与角标：'v' 纵向；默认 'none' */
   implicitExpand?: 'none' | 'v';
-  /** 图表的浮动组件键，与存量快照、后端 AjUniverSnapshotUtil 一致 */
+  /** 图表的浮动组件键，与存量快照一致 */
   chartComponentKey?: string;
-  /** 挂载前处理快照（在副本上改，返回要挂载的快照） */
   prepareSnapshot?: (
     snapshot: Record<string, any>,
     context: { mode: 'edit' | 'view' },
-  ) => Record<string, any>;
-  /** 保存时处理快照（在副本上改，返回要保存的快照） */
+  ) => Record<string, any>; // 挂载前处理快照（在副本上改，返回要挂载的快照）
   transformSavedSnapshot?: (
     snapshot: Record<string, any>,
-  ) => Record<string, any>;
+  ) => Record<string, any>; // 保存时处理快照（在副本上改，返回要保存的快照）
 }
 
 /** mountWorkbook 返回的句柄 */
@@ -174,9 +170,23 @@ export interface UniverXlsxImportWarning {
   count?: number;
 }
 
-/** sheets、sheets-workbench 入口的浏览器编解码（资源包的 io，两个入口相同） */
+/** 浏览器 XLSX 导出的警告（没有保留或已降级的内容），同 yudao-univer 的 IXlsxExportWarning */
+export interface UniverXlsxExportWarning {
+  code: string;
+  message: string;
+  count: number;
+  ref?: string;
+}
+
+/**
+ * sheets、sheets-workbench 入口的浏览器编解码（资源包的 io，两个入口相同）。
+ * 导出用 encodeXlsxWithReport（文件照常生成，同时返回结构化警告），导入用 decodeXlsx，见 loadUniverSheetsIo
+ */
 export interface UniverSheetsIo {
-  encodeXlsx: (snapshot: Record<string, any>) => Uint8Array<ArrayBuffer>;
+  encodeXlsxWithReport: (snapshot: Record<string, any>) => Promise<{
+    bytes: Uint8Array<ArrayBuffer>;
+    warnings: UniverXlsxExportWarning[];
+  }>;
   decodeXlsx: (
     bytes: Uint8Array,
     name?: string,
@@ -412,7 +422,7 @@ export const loadUniverRuntime = (): Promise<UniverRuntime> =>
 
 /**
  * 宿主开放的浏览器处理能力：资源包清单声明的是引擎自身的编解码能力（如 sheets 的 xlsxExport、csvExport、pdfExport），
- * 是否开放由宿主决定。Excel 的浏览器 XLSX（查看器导出、设计器导入）另见 browserXlsxAllowed
+ * 是否开放由宿主决定
  */
 const AJ_UNIVER_IO_POLICY: Record<UniverEntryName, UniverIoCapabilities> = {
   sheets: { xlsxExport: true, xlsxImport: true },
@@ -422,17 +432,6 @@ const AJ_UNIVER_IO_POLICY: Record<UniverEntryName, UniverIoCapabilities> = {
   pdf: { pdfExport: true },
   'pdf-workbench': { pdfExport: true, pdfImport: true },
 };
-
-/**
- * 浏览器 XLSX（xlsx 开头的能力）暂时只在开发模式、且资源地址在本机（localhost、127.0.0.1、::1；相对地址按本机 Vite 代理算）时开放，
- * 用于本机构建预验；CDN、生产构建只走服务端。已发布 1.6.210 的清单也声明了 xlsx 能力，但未通过保真验收；
- * 这个限制保留到换上通过验收的固定新版为止，届时删掉它并换默认地址
- */
-const browserXlsxAllowed = (): boolean =>
-  import.meta.env.DEV &&
-  ['127.0.0.1', '[::1]', 'localhost'].includes(
-    new URL(resolveUniverBaseUrl()).hostname,
-  );
 
 /**
  * 入口的浏览器处理能力：宿主开放、且资源包清单也声明支持的才为 true；
@@ -448,25 +447,46 @@ export const getUniverIoCapabilities = async (
     return {};
   }
   const allowed = AJ_UNIVER_IO_POLICY[name] ?? {};
-  const xlsxAllowed = browserXlsxAllowed();
   return Object.fromEntries(
     (Object.keys(allowed) as (keyof UniverIoCapabilities)[])
       .filter((key) => allowed[key] && declared[key] === true)
-      .filter((key) => xlsxAllowed || !key.startsWith('xlsx'))
       .map((key) => [key, true]),
   );
 };
 
-/** 加载 sheets 或 sheets-workbench 入口的浏览器编解码；入口已加载时直接复用（工作台入口不挂样式，由设计器挂） */
-export const loadUniverSheetsIo = async (
+/**
+ * 加载 sheets 或 sheets-workbench 入口的浏览器编解码；入口已加载时直接复用（工作台入口不挂样式，由设计器挂）。
+ * method 是这次要用的方法（导入 decodeXlsx、导出 encodeXlsxWithReport），只按它判断，缺另一个不影响；缺少时抛错
+ */
+export const loadUniverSheetsIo = async <K extends keyof UniverSheetsIo>(
   name: 'sheets' | 'sheets-workbench',
-): Promise<UniverSheetsIo> => {
-  const runtime = await loadUniverEntry<{ io?: UniverSheetsIo }>(
+  method: K,
+): Promise<Pick<UniverSheetsIo, K>> => {
+  const runtime = await loadUniverEntry<{ io?: Partial<UniverSheetsIo> }>(
     name,
-    (module) =>
-      typeof module.io?.encodeXlsx === 'function' &&
-      typeof module.io?.decodeXlsx === 'function',
+    (module) => !!module.io && typeof module.io === 'object',
     { withStyle: name === 'sheets' },
   );
-  return runtime.io!;
+  if (typeof runtime.io?.[method] !== 'function') {
+    throw new TypeError(
+      `资源包的 ${name} 入口没有浏览器编解码方法 io.${method}，请更换资源包`,
+    );
+  }
+  return runtime.io as Pick<UniverSheetsIo, K>;
+};
+
+/**
+ * 查看器能否开放浏览器 xlsx 导出：宿主与清单都开放 xlsxExport，且 sheets 入口实际提供 io.encodeXlsxWithReport。
+ * 只按实际方法判断、不看版本号；没有该方法的资源包不开放（不改用不报告丢失项的编码），入口加载失败时同样不开放
+ */
+export const canExportXlsxInBrowser = async (): Promise<boolean> => {
+  if (!(await getUniverIoCapabilities('sheets')).xlsxExport) {
+    return false;
+  }
+  try {
+    await loadUniverSheetsIo('sheets', 'encodeXlsxWithReport');
+    return true;
+  } catch {
+    return false;
+  }
 };

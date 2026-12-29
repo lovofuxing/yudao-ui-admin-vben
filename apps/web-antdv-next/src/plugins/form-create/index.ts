@@ -4,9 +4,11 @@ import type { DropdownProps } from 'antdv-next';
 
 import type { App, Slots } from 'vue';
 
-import { defineComponent, h } from 'vue';
+import { defineComponent, getCurrentInstance, h } from 'vue';
 
-import FcDesigner from '@form-create/antd-designer';
+// 设计器提供的签名、表格表单等扩展组件（FcEditor、FcTable、FcTitle、SignaturePad、TableForm）的安装函数，
+// 渲染设计器生成的表单需要，无需加载整个设计器
+import installDesignerComponents from '@form-create/antd-designer/dist/components.es.js';
 import formCreate from '@form-create/antdv-next';
 import install from '@form-create/antdv-next/auto-import';
 // 使用 form-create 需额外全局引入 antdv-next 组件
@@ -42,13 +44,15 @@ import {
   useFormInstance,
 } from 'antdv-next';
 
-// ======================= 自定义组件 =======================
-import { useApiSelect } from '#/components/form-create';
-import AreaSelect from '#/components/form-create/components/area-select.vue';
-import DeptSelect from '#/components/form-create/components/dept-select.vue';
-import DictSelect from '#/components/form-create/components/dict-select.vue';
-import IframeComponent from '#/components/form-create/components/iframe.vue';
-import { useImagesUpload } from '#/components/form-create/components/use-images-upload';
+// 自定义组件
+import {
+  AreaSelect,
+  DeptSelect,
+  DictSelect,
+  IframeComponent,
+  useApiSelect,
+} from '#/components/form-create';
+import { useFormCreateComponent } from '#/components/form-create/components/use-form-create-component';
 import { Tinymce } from '#/components/tinymce';
 import { FileUpload, ImageUpload } from '#/components/upload';
 
@@ -61,9 +65,39 @@ const UserSelect = useApiSelect({
 const ApiSelect = useApiSelect({
   name: 'ApiSelect',
 });
-const ImagesUpload = useImagesUpload();
+const IMAGE_ACCEPT = ['image/jpeg', 'image/png', 'image/gif']; // 设计器中图片类型的默认值
+// 上传组件：设计器保存表单时不写入属性的默认值，未配置的属性使用设计器的默认值（见 rules/use-upload-*-rule.ts），
+// 否则会使用上传组件自身的默认值（单个文件、2MB）
+const FcFileUpload = useFormCreateComponent(
+  'FileUpload',
+  FileUpload,
+  (attrs) => ({
+    accept: ['doc', 'xls', 'ppt', 'txt', 'pdf'],
+    maxNumber: 5,
+    maxSize: 5,
+    showDescription: true,
+    ...attrs,
+  }),
+);
+const FcImageUpload = useFormCreateComponent(
+  'ImageUpload',
+  ImageUpload,
+  (attrs) => ({ accept: IMAGE_ACCEPT, maxSize: 5, ...attrs }),
+);
+const ImagesUpload = useFormCreateComponent(
+  'ImagesUpload',
+  ImageUpload,
+  (attrs) => ({
+    accept: IMAGE_ACCEPT,
+    maxNumber: 5,
+    maxSize: 5,
+    multiple: true,
+    ...attrs,
+  }),
+);
 
 // ======================= 设计器兼容 =======================
+
 // @form-create/antd-designer 基于 ant-design-vue 编写，这里补齐 antdv-next 中缺失或不兼容的组件
 /** 只透传函数插槽，过滤掉编译产物中的 `_`、`__` 等内部标记 */
 function pickFunctionSlots(slots: Slots) {
@@ -74,9 +108,10 @@ function pickFunctionSlots(slots: Slots) {
 /** antdv-next 没有 FormItemRest，设计器的配置面板仅用它包裹内容，直接透传即可 */
 const FormItemRest = defineComponent({
   name: 'AFormItemRest',
-  setup: (_props, { slots }) => {
-    return () => slots.default?.();
-  },
+  setup:
+    (_props, { slots }) =>
+    () =>
+      slots.default?.(),
 });
 /**
  * antdv-next 的 FormItem 未暴露 clearValidate，设计器内置的 ant-design-vue 驱动选中字段时会调用；
@@ -141,18 +176,6 @@ const ModalCompat = defineComponent({
   },
 });
 
-/**
- * @form-create/antd-designer 的扩展组件（表格表单等）只注册在其内置的 ant-design-vue 驱动上，
- * 这里同步注册到 antdv-next 驱动，设计器生成的规则才能在运行时表单中渲染
- */
-const DESIGNER_COMPONENTS = [
-  'FcEditor',
-  'FcTable',
-  'FcTitle',
-  'SignaturePad',
-  'TableForm',
-];
-
 const components = [
   Alert,
   Badge,
@@ -187,23 +210,39 @@ const components = [
   ApiSelect,
   ImagesUpload,
   DictSelect,
-  Tinymce,
-  ImageUpload,
-  FileUpload,
+  Tinymce, // 字段只读权限、表单禁用传 disabled，设计器的「是否只读」传 readonly
+  FcImageUpload,
+  FcFileUpload,
   IframeComponent,
   AreaSelect,
 ];
 
-// 参考 form-create antdv-next auto-import 文档
+const installedApps = new WeakSet<App>(); // 已安装 form-create 的应用
+
+/** 参考 form-create antdv-next auto-import 文档 */
 export function setupFormCreate(app: App) {
+  if (installedApps.has(app)) {
+    return;
+  }
+  installedApps.add(app);
   components.forEach((component) => {
     app.component(component.name as string, component);
   });
   app.component('AMessage', message);
-  DESIGNER_COMPONENTS.forEach((name) => {
-    formCreate.component(name, FcDesigner.formCreate.component(name));
-  });
+  // 设计器扩展组件默认只注册在其内置的 ant-design-vue 驱动上，这里注册到 antdv-next 驱动，设计器生成的规则才能在运行时表单中渲染
+  installDesignerComponents(formCreate);
   formCreate.use(install);
   app.use(formCreate);
-  app.use(FcDesigner);
+}
+
+/**
+ * 按需安装 form-create：在使用 form-create 的组件 setup 中同步调用，保证渲染表单前已注册
+ *
+ * 注意：不在 bootstrap 启动时安装，避免 form-create 及设计器扩展组件进入登录、普通列表等首屏
+ */
+export function useFormCreate() {
+  const instance = getCurrentInstance();
+  if (instance) {
+    setupFormCreate(instance.appContext.app);
+  }
 }

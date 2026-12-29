@@ -2,6 +2,7 @@
 import { computed } from 'vue';
 
 import { useAntdDesignTokens } from '@vben/hooks';
+import { i18n, localeDirection } from '@vben/locales';
 import { preferences, usePreferences } from '@vben/preferences';
 
 import { App, ConfigProvider, theme } from 'ant-design-vue';
@@ -12,6 +13,20 @@ defineOptions({ name: 'App' });
 
 const { isDark } = usePreferences();
 const { tokens } = useAntdDesignTokens();
+const direction = computed(() => localeDirection(i18n.global.locale.value));
+
+/** 获取暗色下的链接 token */
+function getDarkLinkTokens() {
+  const rootStyles = getComputedStyle(document.documentElement);
+  const getColor = (variable: string) =>
+    `hsl(${rootStyles.getPropertyValue(variable)})`;
+  const colorLink = getColor('--primary-300');
+  return {
+    colorLink,
+    colorLinkActive: colorLink,
+    colorLinkHover: getColor('--primary-200'),
+  };
+}
 
 const tokenTheme = computed(() => {
   const algorithm = isDark.value
@@ -25,13 +40,17 @@ const tokenTheme = computed(() => {
 
   return {
     algorithm,
-    token: tokens,
+    token: isDark.value ? { ...tokens, ...getDarkLinkTokens() } : tokens,
   };
 });
 </script>
 
 <template>
-  <ConfigProvider :locale="antdLocale" :theme="tokenTheme">
+  <ConfigProvider
+    :direction="direction"
+    :locale="antdLocale"
+    :theme="tokenTheme"
+  >
     <App>
       <RouterView />
     </App>

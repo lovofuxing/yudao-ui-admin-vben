@@ -33,20 +33,18 @@ import {
   watch,
 } from 'vue';
 
-import { ElResult } from 'element-plus';
-
 import { useAjShareAccessContext } from '../../../share-access-context';
-import { parseDashboardContent } from '../components/core/data/dashboardContent';
-import { DASHBOARD_REPORT_CODE_KEY } from '../components/core/data/reportCodeContext';
+import { parseDashboardContent } from '../components/core/data/dashboard-content';
+import { DASHBOARD_REPORT_CODE_KEY } from '../components/core/data/report-code-context';
 import {
   createDashboardDataAccess,
   DASHBOARD_DATA_ACCESS_KEY,
-} from '../components/core/data/shareAccess';
+} from '../components/core/data/share-access';
 import {
   provideLinkageScope,
   resetLinkage,
   setComponentLinkage,
-} from '../components/core/linkage/linkageState';
+} from '../components/core/linkage/linkage-state';
 import { provideAjDashboardHost } from '../host/context';
 import { useRoute } from '../host/route';
 import {
@@ -55,7 +53,7 @@ import {
   isAjDashboardFitMode,
   parseAjDashboardFitQuery,
 } from '../utils/constants';
-import Widget from './WidgetView.vue';
+import Widget from './widget-view.vue';
 
 import '../components/styles/iconfont.scss';
 
@@ -418,10 +416,12 @@ onBeforeUnmount(() => {
     :data-fit-mode="fitMode"
     :style="{ backgroundColor: dashboard.backgroundColor }"
   >
-    <ElResult
+    <!-- 整页状态按宿主的组件库显示（host.ui.Result） -->
+    <component
+      :is="host.ui.Result"
       v-if="!hasPermission"
       class="w-full"
-      icon="warning"
+      status="warning"
       title="无权限"
       sub-title="当前账号没有查看大屏的权限（report:aj:dashboard:query）"
     />
