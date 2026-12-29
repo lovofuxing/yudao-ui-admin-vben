@@ -67,3 +67,7 @@ datalog
 
 # 根目录验收产物（截图、脚本、检查日志等，不入库）
 /output/
+
+# Local issue mirror
+/.scratch/
+/tools/__pycache__/
