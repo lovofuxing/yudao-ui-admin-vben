@@ -1,133 +1,104 @@
-name: CI
+name: Frontend CI
 
 on:
   pull_request:
+    branches: [master]
   push:
-    branches:
-      - main
-      - 'releases/*'
+    branches: [master, 'releases/*']
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: frontend-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 env:
-  CI: true
+  CI: 'true'
   TZ: Asia/Shanghai
+  TURBO_TELEMETRY_DISABLED: '1'
 
 jobs:
-  test:
-    name: Test
-    if: github.repository == 'vbenjs/vue-vben-admin'
-    runs-on: ${{ matrix.os }}
-    strategy:
-      matrix:
-        os:
-          - ubuntu-latest
-          # - macos-latest
-          - windows-latest
-    timeout-minutes: 20
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-
-      - name: Install pnpm
-        uses: pnpm/action-setup@v6
-        with:
-          run_install: false
-
-      - name: Setup Node
-        uses: ./.github/actions/setup-node
-
-      # - name: Check Git version
-      #   run: git --version
-
-      # - name: Setup mock Git user
-      #   run: git config --global user.email "you@example.com" && git config --global user.name "Your Name"
-
-      - name: Vitest tests
-        run: pnpm run test:unit
-
-      # - name: Upload coverage
-      #   uses: codecov/codecov-action@v4
-      #   with:
-      #     token: ${{ secrets.CODECOV_TOKEN }}
-
-  lint:
-    name: Lint
-    if: github.repository == 'vbenjs/vue-vben-admin'
-    runs-on: ${{ matrix.os }}
-    strategy:
-      matrix:
-        os:
-          - ubuntu-latest
-          # - macos-latest
-          - windows-latest
-
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-
-      - name: Setup Node
-        uses: ./.github/actions/setup-node
-
-      - name: Lint
-        run: pnpm run lint
-
-  check:
-    name: Check
-    if: github.repository == 'vbenjs/vue-vben-admin'
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    strategy:
-      matrix:
-        os:
-          - ubuntu-latest
-          # - macos-latest
-          - windows-latest
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-
-      - name: Setup Node
-        uses: ./.github/actions/setup-node
-
-      - name: Spell check
-        if: runner.os == 'Linux'
-        run: pnpm check:cspell
-
-      - name: Dependency check
-        if: runner.os == 'Linux'
-        run: pnpm check:dep
-
-      - name: Typecheck
-        run: pnpm check:type
-
-      # From https://github.com/rhysd/actionlint/blob/main/docs/usage.md#use-actionlint-on-github-actions
-      - name: Check workflow files
-        if: runner.os == 'Linux'
-        run: |
-          bash <(curl https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash)
-          ./actionlint -color -shellcheck=""
-
-  ci-ok:
-    name: CI OK
-    if: github.repository == 'vbenjs/vue-vben-admin'
+  quality:
+    name: Frontend quality
     runs-on: ubuntu-latest
-    needs: [test, check, lint]
-    env:
-      FAILURE: ${{ contains(join(needs.*.result, ','), 'failure') }}
+    timeout-minutes: 35
     steps:
-      - name: Check for failure
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node
+      - name: Test issue sync and PR contract
+        run: python3 -B -m unittest discover -s tools -b
+      - name: Check workspace dependencies
+        run: pnpm check:dep
+      - name: Lint source and styles
         run: |
-          echo $FAILURE
-          if [ "$FAILURE" = "false" ]; then
-            exit 0
-          else
-            exit 1
+          pnpm exec oxlint --threads=2
+          pnpm exec eslint .
+          pnpm exec stylelint '**/*.{vue,css,less,scss}'
+      - name: Check formatting and spelling of changed files
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          base="$BASE_SHA"
+          if [[ -z "$base" || "$base" == 0000000000000000000000000000000000000000 ]]; then
+            base=$(git rev-parse HEAD^)
           fi
+          git diff --name-only --diff-filter=ACMRT --relative -z "$base" HEAD -- \
+            '*.ts' '*.tsx' '*.vue' '*.js' '*.mjs' '*.cjs' '*.jsx' '*.json' '*.jsonc' \
+            '*.css' '*.scss' '*.less' '*.md' '*.yml' '*.yaml' > "$RUNNER_TEMP/format-files"
+          xargs -0 -r pnpm exec oxfmt --check -- < "$RUNNER_TEMP/format-files"
+          git diff --name-only --diff-filter=ACMRT --relative -z "$base" HEAD -- \
+            '*.ts' 'README.md' '**/README.md' '.changeset/*.md' > "$RUNNER_TEMP/spell-files"
+          if [[ -s "$RUNNER_TEMP/spell-files" ]]; then
+            while IFS= read -r -d '' path; do printf './%s\0' "$path"; done < "$RUNNER_TEMP/spell-files" |
+              xargs -0 -r pnpm exec cspell lint --no-progress --no-must-find-files
+          fi
+
+  test:
+    name: Frontend tests and types
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node
+      - run: pnpm test:unit
+      - run: pnpm check:type
+        env:
+          TURBO_CONCURRENCY: '2'
+
+  build:
+    name: Build ${{ matrix.app }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [antd, antdv-next, ele, naive, tdesign]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node
+      - run: pnpm run build:${{ matrix.app }}
+
+  required:
+    name: Frontend CI
+    if: ${{ always() }}
+    needs: [quality, test, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every job to succeed
+        env:
+          QUALITY: ${{ needs.quality.result }}
+          TEST: ${{ needs.test.result }}
+          BUILD: ${{ needs.build.result }}
+        run: |
+          echo "quality=$QUALITY test=$TEST build=$BUILD"
+          [[ "$QUALITY" == success && "$TEST" == success && "$BUILD" == success ]]

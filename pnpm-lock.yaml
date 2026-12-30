@@ -2360,9 +2360,6 @@ importers:
       vue-dompurify-html:
         specifier: 'catalog:'
         version: 5.3.0(vue@3.5.41(typescript@6.0.3))
-      vuedraggable:
-        specifier: 'catalog:'
-        version: 4.1.0(vue@3.5.41(typescript@6.0.3))
       vxe-pc-ui:
         specifier: 'catalog:'
         version: 4.20.36(vue@3.5.41(typescript@6.0.3))
