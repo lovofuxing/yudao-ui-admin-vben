@@ -258,7 +258,7 @@ describe('download', () => {
   ] as const)(
     '%s rewraps the blob with its MIME type and keeps bytes and file name',
     async (method, mimeType) => {
-      const bytes = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x00, 0xff]);
+      const bytes = new Uint8Array([80, 75, 3, 4, 0, 255]);
 
       download[method](
         new Blob([bytes], { type: 'text/plain' }),
