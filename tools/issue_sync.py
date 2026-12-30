@@ -36,7 +36,7 @@ def api(endpoint, method="GET", data=None, pages=False):
 
 def ensure_labels():
     table = (ROOT / "docs/agents/triage-labels.md").read_text(encoding="utf-8")
-    names = re.findall(r"^\| `[^`]+` \| `([^`]+)` \|", table, re.M)
+    names = re.findall(r"^\|[ \t]*`[^`]+`[ \t]*\|[ \t]*`([^`]+)`[ \t]*\|", table, re.M)
     if len(names) != 5 or len(set(names)) != 5:
         raise ValueError("Check docs/agents/triage-labels.md")
     existing = {item["name"].casefold() for item in api("labels?per_page=100", pages=True)}
